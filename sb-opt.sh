@@ -35,7 +35,7 @@ else
 red "脚本不支持当前的系统，请选择使用Ubuntu,Debian,Centos系统。" && exit
 fi
 export sbfiles="/etc/s-box/sb10.json /etc/s-box/sb11.json /etc/s-box/sb.json"
-export SB_OPT_VERSION="1.3-20261128"
+export SB_OPT_VERSION="1.4-20261212"
 # sb-opt patch (Muse 2026-11-23): upstream yonggekkk/sing-box-yg sb.sh + speed optimisations.
 # sha256 upstream: 30064ac7b9666753dc0dff3f9f310b622b127975ccd142be1f696530f28d9b14
 # HY_UP_MBPS / HY_DOWN_MBPS: Hysteria2 up / down Mbps, set separately.
@@ -54,6 +54,13 @@ export SB_OPT_VERSION="1.3-20261128"
 # when the subscription is created (ipsub) and, if cert+token already
 # exist, at the end of a fresh install. Missing cert/token only skips
 # it with a note, never fails the install.
+# v1.4: fail2ban (sshd jail) is part of the install: opt_fail2ban_setup()
+# asks install-or-skip and ban strength (standard 3/600/86400, strict
+# 1/600/604800, lenient 5/600/3600, or custom), writes only
+# /etc/fail2ban/jail.d/sshd.local (backup first, SSH port auto-detected),
+# and never fails the sing-box install. SB_OPT_FAIL2BAN=skip|standard|
+# strict|lenient runs it non-interactively for fleet batches. Main menu
+# 17 manages it (status / unban / change params / uninstall).
 export sbnh=$(/etc/s-box/sing-box version 2>/dev/null | awk '/version/{print $NF}' 2>/dev/null | cut -d '.' -f 1,2)
 vsid=$(grep -i version_id /etc/os-release | cut -d \" -f2 | cut -d . -f1)
 op=$(cat /etc/redhat-release 2>/dev/null || cat /etc/os-release 2>/dev/null | grep -i pretty_name | cut -d \" -f2)
@@ -400,6 +407,259 @@ EOF_NGINX
   else
     yellow "nginx 已启动，但本地验证 HTTPS 订阅未返回 200，请检查证书和端口 $_port（安全组也要放开 $_port）"
   fi
+}
+opt_fail2ban_jail_file(){
+  # SB_OPT_FAIL2BAN_JAIL only overrides the path for local tests.
+  echo "${SB_OPT_FAIL2BAN_JAIL:-/etc/fail2ban/jail.d/sshd.local}"
+}
+opt_fail2ban_valid_int(){
+  # $1=value $2=min $3=max
+  [[ "$1" =~ ^[0-9]+$ ]] || return 1
+  (( 10#$1 >= $2 && 10#$1 <= $3 ))
+}
+opt_fail2ban_valid_ip(){
+  local _ip="$1" _o=""
+  if [[ "$_ip" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; then
+    local IFS=.
+    for _o in $_ip; do (( 10#$_o <= 255 )) || return 1; done
+    return 0
+  fi
+  # IPv6: hex groups and colons only, must contain a colon.
+  [[ "$_ip" =~ ^[0-9a-fA-F:]+$ && "$_ip" == *:* ]]
+}
+opt_fail2ban_ssh_port(){
+  local _p=""
+  _p=$(sshd -T 2>/dev/null | awk '$1=="port"{print $2; exit}')
+  if opt_fail2ban_valid_int "$_p" 1 65535; then echo "$_p"; else echo 22; fi
+}
+opt_fail2ban_preset(){
+  # Sets F2B_MAXRETRY/F2B_FINDTIME/F2B_BANTIME for a named preset.
+  case "$1" in
+    standard) F2B_MAXRETRY=3; F2B_FINDTIME=600; F2B_BANTIME=86400;;
+    strict)   F2B_MAXRETRY=1; F2B_FINDTIME=600; F2B_BANTIME=604800;;
+    lenient)  F2B_MAXRETRY=5; F2B_FINDTIME=600; F2B_BANTIME=3600;;
+    *) return 1;;
+  esac
+}
+opt_fail2ban_ask_int(){
+  # $1=label $2=min $3=max $4=default; sets F2B_ASK_VALUE.
+  # Empty input takes the default; 3 invalid tries fall back to it.
+  local _v="" _try=0
+  while (( _try < 3 )); do
+    readp "$1【$2-$3】(回车默认 $4)：" _v
+    [[ -z "$_v" ]] && _v="$4"
+    if opt_fail2ban_valid_int "$_v" "$2" "$3"; then F2B_ASK_VALUE=$((10#$_v)); return 0; fi
+    yellow "输入无效：$_v，请输入 $2-$3 之间的整数"
+    _try=$((_try+1))
+  done
+  yellow "多次输入无效，改用默认值 $4"
+  F2B_ASK_VALUE="$4"
+}
+opt_fail2ban_choose_params(){
+  # Interactive strength choice; sets F2B_MAXRETRY/F2B_FINDTIME/F2B_BANTIME.
+  local _c=""
+  echo
+  green "请选择 fail2ban 封锁强度（sshd）："
+  green "1、标准：错 3 次封 1 天 (回车默认)"
+  green "2、严格：错 1 次封 7 天（自己输错也会被封，解封要靠其他机器）"
+  green "3、宽松：错 5 次封 1 小时"
+  green "4、自定义参数"
+  readp "请选择【1-4】：" _c
+  case "${_c:-1}" in
+    1) opt_fail2ban_preset standard;;
+    2) opt_fail2ban_preset strict; yellow "已选严格：错 1 次封 7 天，自己输错也会被封";;
+    3) opt_fail2ban_preset lenient;;
+    4)
+      opt_fail2ban_ask_int "maxretry 失败次数" 1 20 3;      F2B_MAXRETRY="$F2B_ASK_VALUE"
+      opt_fail2ban_ask_int "findtime 统计窗口(秒)" 60 86400 600;   F2B_FINDTIME="$F2B_ASK_VALUE"
+      opt_fail2ban_ask_int "bantime 封锁时长(秒)" 60 2592000 86400; F2B_BANTIME="$F2B_ASK_VALUE"
+      ;;
+    *) yellow "输入错误，改用标准参数（错 3 次封 1 天）"; opt_fail2ban_preset standard;;
+  esac
+}
+opt_fail2ban_current(){
+  # Print existing sshd jail params from the jail file, if any.
+  local _f="" _k="" _v=""
+  _f=$(opt_fail2ban_jail_file)
+  if [[ -f "$_f" ]]; then
+    for _k in maxretry findtime bantime port ignoreip; do
+      _v=$(grep -E "^[[:space:]]*$_k[[:space:]]*=" "$_f" 2>/dev/null | head -n1 | cut -d= -f2- | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+      [[ -n "$_v" ]] && echo "  $_k = $_v"
+    done
+  elif command -v fail2ban-client >/dev/null 2>&1; then
+    fail2ban-client get sshd maxretry 2>/dev/null | sed 's/^/  maxretry = /'
+    fail2ban-client get sshd bantime 2>/dev/null | sed 's/^/  bantime = /'
+  fi
+}
+opt_fail2ban_installed(){
+  command -v fail2ban-client >/dev/null 2>&1 || [[ -f "$(opt_fail2ban_jail_file)" ]]
+}
+opt_fail2ban_install_pkg(){
+  if command -v fail2ban-client >/dev/null 2>&1; then return 0; fi
+  green "正在安装 fail2ban……"
+  if command -v apk >/dev/null 2>&1; then
+    apk add --no-cache fail2ban >/dev/null 2>&1
+  elif [[ "$release" = "Centos" ]]; then
+    if command -v dnf >/dev/null 2>&1; then dnf install -y fail2ban >/dev/null 2>&1; else yum install -y fail2ban >/dev/null 2>&1; fi
+  else
+    apt-get update -qq >/dev/null 2>&1
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq fail2ban >/dev/null 2>&1
+  fi
+  if ! command -v fail2ban-client >/dev/null 2>&1; then
+    yellow "fail2ban 安装失败，已跳过（不影响 Sing-box 安装），请手动检查软件源后重试菜单 17"
+    return 1
+  fi
+}
+opt_fail2ban_write_jail(){
+  # $1=maxretry $2=findtime $3=bantime $4=extra ignoreip (may be empty)
+  local _f="" _dir="" _backend="systemd" _ignore="127.0.0.1/8 ::1"
+  _f=$(opt_fail2ban_jail_file); _dir=$(dirname "$_f")
+  mkdir -p "$_dir" || return 1
+  if [[ -f "$_f" ]]; then
+    cp -a "$_f" "$_f.bak-$(date +%Y%m%d-%H%M%S)" 2>/dev/null
+    green "已有 sshd.local 已备份为 $_f.bak-$(date +%Y%m%d-%H%M%S)"
+  fi
+  if command -v apk >/dev/null 2>&1 || ! command -v systemctl >/dev/null 2>&1; then
+    _backend="auto"
+    yellow "无 systemd（Alpine 等），backend 改用 auto"
+  fi
+  [[ -n "$4" ]] && _ignore="$_ignore $4"
+  cat > "$_f" <<EOF_F2B
+# Managed by sb-opt.sh v1.4 (menu 17 to change). Only this file is touched.
+[sshd]
+enabled = true
+backend = $_backend
+port = $(opt_fail2ban_ssh_port)
+maxretry = $1
+findtime = $2
+bantime = $3
+ignoreip = $_ignore
+EOF_F2B
+}
+opt_fail2ban_enable_verify(){
+  if command -v systemctl >/dev/null 2>&1; then
+    systemctl enable fail2ban >/dev/null 2>&1
+    systemctl restart fail2ban >/dev/null 2>&1
+  elif command -v rc-service >/dev/null 2>&1; then
+    rc-update add fail2ban default >/dev/null 2>&1
+    rc-service fail2ban restart >/dev/null 2>&1 || rc-service fail2ban start >/dev/null 2>&1
+  fi
+  local _try=0
+  while (( _try < 3 )); do
+    if fail2ban-client status sshd >/dev/null 2>&1; then
+      green "fail2ban 已启用：sshd 错 $F2B_MAXRETRY 次（${F2B_FINDTIME} 秒内）封 ${F2B_BANTIME} 秒"
+      return 0
+    fi
+    sleep 1; _try=$((_try+1))
+  done
+  yellow "fail2ban 配置已写入，但验证 sshd jail 失败，请排查：systemctl status fail2ban / fail2ban-client status / journalctl -u fail2ban"
+  return 1
+}
+opt_fail2ban_apply(){
+  # Install pkg, write jail with current F2B_* params, enable + verify.
+  # $1 = extra ignoreip (may be empty). Returns non-zero on failure;
+  # callers must not abort the sing-box install because of it.
+  opt_fail2ban_install_pkg || return 1
+  opt_fail2ban_write_jail "$F2B_MAXRETRY" "$F2B_FINDTIME" "$F2B_BANTIME" "$1" || { yellow "写入 sshd.local 失败，已跳过 fail2ban"; return 1; }
+  opt_fail2ban_enable_verify
+}
+opt_fail2ban_ask_whitelist(){
+  # Sets F2B_IGNORE_EXTRA to the current SSH source IP if user agrees.
+  F2B_IGNORE_EXTRA=""
+  local _ip="" _c=""
+  _ip=$(echo "$SSH_CLIENT" | awk '{print $1}')
+  [[ -z "$_ip" ]] && return 0
+  if ! opt_fail2ban_valid_ip "$_ip"; then return 0; fi
+  readp "是否把当前 SSH 来源 IP $_ip 加入白名单（防自己被封）？\n1、是\n2、否 (回车默认)\n请选择【1-2】：" _c
+  if [[ "$_c" = "1" ]]; then F2B_IGNORE_EXTRA="$_ip"; green "已加入白名单：$_ip"; fi
+}
+opt_fail2ban_setup(){
+  # Install-flow entry. Never fails the caller.
+  # SB_OPT_FAIL2BAN=skip|standard|strict|lenient runs non-interactively.
+  local _c=""
+  if [[ -n "$SB_OPT_FAIL2BAN" ]]; then
+    case "$SB_OPT_FAIL2BAN" in
+      skip) yellow "SB_OPT_FAIL2BAN=skip，跳过 fail2ban"; return 0;;
+      standard|strict|lenient)
+        opt_fail2ban_preset "$SB_OPT_FAIL2BAN"
+        green "SB_OPT_FAIL2BAN=$SB_OPT_FAIL2BAN，非交互安装 fail2ban（错 $F2B_MAXRETRY 次封 ${F2B_BANTIME} 秒）"
+        opt_fail2ban_apply "" || true
+        return 0;;
+      *) yellow "SB_OPT_FAIL2BAN 值无效：$SB_OPT_FAIL2BAN（只认 skip/standard/strict/lenient），跳过 fail2ban"; return 0;;
+    esac
+  fi
+  echo
+  readp "是否安装 fail2ban（SSH 防爆破）？\n1、安装 (回车默认)\n2、跳过\n请选择【1-2】：" _c
+  if [[ "$_c" = "2" ]]; then yellow "已跳过 fail2ban（之后可用菜单 17 安装）"; return 0; fi
+  if [[ -n "$_c" && "$_c" != "1" ]]; then yellow "输入错误，跳过 fail2ban（之后可用菜单 17 安装）"; return 0; fi
+  if opt_fail2ban_installed; then
+    yellow "检测到已安装 fail2ban，现有 sshd 参数："
+    opt_fail2ban_current
+    readp "1、保留现有配置，跳过 (回车默认)\n2、按新参数覆盖（旧 sshd.local 会先备份）\n请选择【1-2】：" _c
+    if [[ "$_c" != "2" ]]; then green "保留现有 fail2ban 配置，未做改动"; return 0; fi
+  fi
+  opt_fail2ban_choose_params
+  opt_fail2ban_ask_whitelist
+  opt_fail2ban_apply "$F2B_IGNORE_EXTRA" || true
+  return 0
+}
+opt_fail2ban_uninstall(){
+  local _f=""; _f=$(opt_fail2ban_jail_file)
+  if command -v systemctl >/dev/null 2>&1; then
+    systemctl disable --now fail2ban >/dev/null 2>&1
+  elif command -v rc-service >/dev/null 2>&1; then
+    rc-service fail2ban stop >/dev/null 2>&1; rc-update del fail2ban default >/dev/null 2>&1
+  fi
+  [[ -f "$_f" ]] && rm -f "$_f" && green "已删除 $_f"
+  if command -v apk >/dev/null 2>&1; then
+    apk del fail2ban >/dev/null 2>&1
+  elif [[ "$release" = "Centos" ]]; then
+    if command -v dnf >/dev/null 2>&1; then dnf remove -y fail2ban >/dev/null 2>&1; else yum remove -y fail2ban >/dev/null 2>&1; fi
+  else
+    DEBIAN_FRONTEND=noninteractive apt-get remove -y -qq fail2ban >/dev/null 2>&1
+  fi
+  green "fail2ban 已卸载（remove 不 purge：/etc/fail2ban 其余配置和 sshd.local 的 .bak 备份保留，需要时手动删）"
+}
+opt_fail2ban_menu(){
+  local _c="" _ip=""
+  while true; do
+    echo
+    green "fail2ban 管理【sb-opt】："
+    green "1、查看状态"
+    green "2、解封 IP"
+    green "3、改封锁参数（未装则安装）"
+    green "4、卸载 fail2ban"
+    green "0、返回上层"
+    readp "请选择【0-4】：" _c
+    case "$_c" in
+      1)
+        if command -v fail2ban-client >/dev/null 2>&1; then
+          fail2ban-client status sshd || yellow "sshd jail 未运行，请排查：systemctl status fail2ban"
+          echo "当前参数："; opt_fail2ban_current
+        else yellow "未安装 fail2ban，选 3 可安装"; fi
+        ;;
+      2)
+        if ! command -v fail2ban-client >/dev/null 2>&1; then yellow "未安装 fail2ban"; continue; fi
+        readp "输入要解封的 IP：" _ip
+        if ! opt_fail2ban_valid_ip "$_ip"; then yellow "IP 格式无效：$_ip，未执行解封"; continue; fi
+        if fail2ban-client set sshd unbanip "$_ip" >/dev/null 2>&1; then green "已解封 $_ip"; else yellow "解封失败（该 IP 可能不在封锁名单）：$_ip"; fi
+        ;;
+      3)
+        if opt_fail2ban_installed; then echo "当前参数："; opt_fail2ban_current; fi
+        opt_fail2ban_choose_params
+        opt_fail2ban_ask_whitelist
+        opt_fail2ban_apply "$F2B_IGNORE_EXTRA" || true
+        ;;
+      4)
+        readp "确认卸载 fail2ban？\n1、是\n2、否 (回车默认)\n请选择【1-2】：" _c
+        if [[ "$_c" = "1" ]]; then opt_fail2ban_uninstall; else yellow "已取消卸载"; fi
+        ;;
+      0|"")
+        if command -v sb >/dev/null 2>&1; then sb; fi
+        return 0;;
+      *) yellow "输入错误,请重新选择";;
+    esac
+  done
 }
 # --- end sb-opt helpers -----------------------------------------------------
 
@@ -2795,6 +3055,7 @@ inssbjsonser
 sbservice
 opt_apply_sysctl
 opt_https_sub_setup
+opt_fail2ban_setup
 sbactive
 #curl -sL https://gitlab.com/rwkgyg/sing-box-yg/-/raw/main/version/version | awk -F "更新内容" '{print $1}' | head -n 1 > /etc/s-box/v
 curl -sL https://raw.githubusercontent.com/yonggekkk/sing-box-yg/main/version | awk -F "更新内容" '{print $1}' | head -n 1 > /etc/s-box/v
@@ -4617,6 +4878,7 @@ green "14. 添加 WARP-plus-Socks5 代理模式 【本地Warp/多地区Psiphon-V
 green "15. 更换IP刷新本地IP、调整IPV4/IPV6配置输出"
 white "----------------------------------------------------------------------------------"
 green "16. Sing-box-yg脚本使用说明书"
+green "17. 管理 fail2ban【状态/解封/改参数/卸载】[sb-opt]"
 white "----------------------------------------------------------------------------------"
 green " 0. 退出脚本"
 red "~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~"
@@ -4729,7 +4991,7 @@ showprotocol
 fi
 red "~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~"
 echo
-readp "请输入数字【0-16】:" Input
+readp "请输入数字【0-17】:" Input
 case "$Input" in  
  1 ) instsllsingbox;;
  2 ) unins;;
@@ -4747,5 +5009,6 @@ case "$Input" in
 14 ) inssbwpph;;
 15 ) rm -rf /etc/s-box/cfvmadd_local.txt && wgcfgo && sbshare;;
 16 ) sbsm;;
+17 ) opt_fail2ban_menu;;
  * ) exit 
 esac
