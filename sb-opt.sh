@@ -35,7 +35,7 @@ else
 red "脚本不支持当前的系统，请选择使用Ubuntu,Debian,Centos系统。" && exit
 fi
 export sbfiles="/etc/s-box/sb10.json /etc/s-box/sb11.json /etc/s-box/sb.json"
-export SB_OPT_VERSION="1.4-20261212"
+export SB_OPT_VERSION="1.5-20261214"
 # sb-opt patch (Muse 2026-11-23): upstream yonggekkk/sing-box-yg sb.sh + speed optimisations.
 # sha256 upstream: 30064ac7b9666753dc0dff3f9f310b622b127975ccd142be1f696530f28d9b14
 # HY_UP_MBPS / HY_DOWN_MBPS: Hysteria2 up / down Mbps, set separately.
@@ -61,6 +61,12 @@ export SB_OPT_VERSION="1.4-20261212"
 # and never fails the sing-box install. SB_OPT_FAIL2BAN=skip|standard|
 # strict|lenient runs it non-interactively for fleet batches. Main menu
 # 17 manages it (status / unban / change params / uninstall).
+# v1.5: Hy2 up/down and DoH DNS are baked into generation so a refresh
+# keeps them. SB_OPT_HY2_RATE=<Mbps> sets client up/down (both) in
+# clmi.yaml non-interactively (0 = omit the lines); unset preserves the
+# old clmi.yaml / sb.json values. sb.json templates gain a dns section
+# (DoH 1.1.1.1 + 8.8.8.8 by IP, final=doh) so name resolution works
+# even where outbound UDP/TCP 53 is blocked.
 export sbnh=$(/etc/s-box/sing-box version 2>/dev/null | awk '/version/{print $NF}' 2>/dev/null | cut -d '.' -f 1,2)
 vsid=$(grep -i version_id /etc/os-release | cut -d \" -f2 | cut -d . -f1)
 op=$(cat /etc/redhat-release 2>/dev/null || cat /etc/os-release 2>/dev/null | grep -i pretty_name | cut -d \" -f2)
@@ -203,8 +209,19 @@ fi
 
 # --- sb-opt helpers ---------------------------------------------------------
 opt_hy_bw(){
-  # Silent, up and down separately. Priority: HY_UP_MBPS / HY_DOWN_MBPS env,
-  # else legacy HY_MBPS for both, else preserve existing sb.json, else 100.
+  # Silent, up and down separately. Priority: SB_OPT_HY2_RATE (both, for
+  # clmi.yaml; 0 omits the client lines), HY_UP_MBPS / HY_DOWN_MBPS env,
+  # legacy HY_MBPS for both, preserve existing sb.json, preserve existing
+  # clmi.yaml, else 100. Sets hy2_up_line / hy2_down_line for clall().
+  HY2_RATE_OMIT=0
+  if [[ "$SB_OPT_HY2_RATE" =~ ^[0-9]+$ ]]; then
+    if [[ "$SB_OPT_HY2_RATE" = "0" ]]; then
+      HY2_RATE_OMIT=1
+    else
+      HY_UP_MBPS="$SB_OPT_HY2_RATE"
+      HY_DOWN_MBPS="$SB_OPT_HY2_RATE"
+    fi
+  fi
   if [[ -n "$HY_MBPS" && "$HY_MBPS" =~ ^[0-9]+$ ]]; then
     HY_UP_MBPS="${HY_UP_MBPS:-$HY_MBPS}"
     HY_DOWN_MBPS="${HY_DOWN_MBPS:-$HY_MBPS}"
@@ -214,23 +231,57 @@ opt_hy_bw(){
     _up=$(sed 's://.*::g' /etc/s-box/sb.json 2>/dev/null | jq -r '.inbounds[] | select(.type=="hysteria2") | .up_mbps // empty' 2>/dev/null | head -n1)
     _down=$(sed 's://.*::g' /etc/s-box/sb.json 2>/dev/null | jq -r '.inbounds[] | select(.type=="hysteria2") | .down_mbps // empty' 2>/dev/null | head -n1)
   fi
+  if [[ ! "$HY_UP_MBPS" =~ ^[0-9]+$ && ! "$_up" =~ ^[0-9]+$ && -f /etc/s-box/clmi.yaml ]]; then
+    _up=$(grep -E '^[[:space:]]*up: "[0-9]+ Mbps"' /etc/s-box/clmi.yaml 2>/dev/null | head -n1 | grep -oE '[0-9]+' | head -n1)
+  fi
+  if [[ ! "$HY_DOWN_MBPS" =~ ^[0-9]+$ && ! "$_down" =~ ^[0-9]+$ && -f /etc/s-box/clmi.yaml ]]; then
+    _down=$(grep -E '^[[:space:]]*down: "[0-9]+ Mbps"' /etc/s-box/clmi.yaml 2>/dev/null | head -n1 | grep -oE '[0-9]+' | head -n1)
+  fi
   if [[ ! "$HY_UP_MBPS" =~ ^[0-9]+$ ]]; then
     if [[ "$_up" =~ ^[0-9]+$ ]]; then HY_UP_MBPS="$_up"; else HY_UP_MBPS=100; fi
   fi
   if [[ ! "$HY_DOWN_MBPS" =~ ^[0-9]+$ ]]; then
     if [[ "$_down" =~ ^[0-9]+$ ]]; then HY_DOWN_MBPS="$_down"; else HY_DOWN_MBPS=100; fi
   fi
+  if [[ "$HY2_RATE_OMIT" = "1" ]]; then
+    hy2_up_line=""
+    hy2_down_line=""
+  else
+    hy2_up_line="  up: \"${HY_UP_MBPS} Mbps\"
+"
+    hy2_down_line="  down: \"${HY_DOWN_MBPS} Mbps\"
+"
+  fi
 }
 opt_hy_bw_prompt(){
   opt_hy_bw
+  if [[ "$SB_OPT_HY2_RATE" =~ ^[0-9]+$ ]]; then
+    if [[ "$HY2_RATE_OMIT" = "1" ]]; then
+      green "SB_OPT_HY2_RATE=0：clmi.yaml 不写 Hy2 up/down"
+    else
+      green "Hysteria2 上下行 ${SB_OPT_HY2_RATE} Mbps (SB_OPT_HY2_RATE)"
+    fi
+    return
+  fi
   local _in=""
   echo
+  yellow "Hysteria2 速率按实测天花板的 70% 填 (写满会在丢包时自伤)；填 0 表示订阅不写 up/down"
   readp "Hysteria2 上行带宽 Mbps (回车默认 $HY_UP_MBPS)：" _in
-  if [[ "$_in" =~ ^[0-9]+$ ]]; then HY_UP_MBPS="$_in"; fi
+  if [[ "$_in" = "0" ]]; then HY2_RATE_OMIT=1; elif [[ "$_in" =~ ^[0-9]+$ ]]; then HY_UP_MBPS="$_in"; fi
   _in=""
   readp "Hysteria2 下行带宽 Mbps (回车默认 $HY_DOWN_MBPS)：" _in
-  if [[ "$_in" =~ ^[0-9]+$ ]]; then HY_DOWN_MBPS="$_in"; fi
-  green "Hysteria2 上行 ${HY_UP_MBPS} Mbps，下行 ${HY_DOWN_MBPS} Mbps"
+  if [[ "$_in" = "0" ]]; then HY2_RATE_OMIT=1; elif [[ "$_in" =~ ^[0-9]+$ ]]; then HY_DOWN_MBPS="$_in"; fi
+  if [[ "$HY2_RATE_OMIT" = "1" ]]; then
+    hy2_up_line=""
+    hy2_down_line=""
+    green "clmi.yaml 不写 Hy2 up/down (服务端 up_mbps/down_mbps 保持 ${HY_UP_MBPS}/${HY_DOWN_MBPS})"
+  else
+    hy2_up_line="  up: \"${HY_UP_MBPS} Mbps\"
+"
+    hy2_down_line="  down: \"${HY_DOWN_MBPS} Mbps\"
+"
+    green "Hysteria2 上行 ${HY_UP_MBPS} Mbps，下行 ${HY_DOWN_MBPS} Mbps"
+  fi
 }
 opt_apply_sysctl(){
   # Kernel tuning from the per-box optimisation. Detects skyline-speederd
@@ -525,7 +576,7 @@ opt_fail2ban_write_jail(){
   fi
   [[ -n "$4" ]] && _ignore="$_ignore $4"
   cat > "$_f" <<EOF_F2B
-# Managed by sb-opt.sh v1.4 (menu 17 to change). Only this file is touched.
+# Managed by sb-opt.sh v1.5 (menu 17 to change). Only this file is touched.
 [sshd]
 enabled = true
 backend = $_backend
@@ -920,6 +971,22 @@ cat > /etc/s-box/sb10.json <<EOF
     "level": "warn",
     "timestamp": true
   },
+  "dns": {
+    "servers": [
+      {
+        "tag": "doh",
+        "address": "https://1.1.1.1/dns-query",
+        "detour": "direct"
+      },
+      {
+        "tag": "doh-backup",
+        "address": "https://8.8.8.8/dns-query",
+        "detour": "direct"
+      }
+    ],
+    "final": "doh",
+    "strategy": "prefer_ipv4"
+  },
   "experimental": {
     "cache_file": {
       "enabled": true,
@@ -1173,6 +1240,22 @@ cat > /etc/s-box/sb11.json <<EOF
     "disabled": false,
     "level": "warn",
     "timestamp": true
+  },
+  "dns": {
+    "servers": [
+      {
+        "type": "https",
+        "tag": "doh",
+        "server": "1.1.1.1"
+      },
+      {
+        "type": "https",
+        "tag": "doh-backup",
+        "server": "8.8.8.8"
+      }
+    ],
+    "final": "doh",
+    "strategy": "prefer_ipv4"
   },
   "experimental": {
     "cache_file": {
@@ -2098,8 +2181,7 @@ proxies:
   sni: $hy2_name                               
   skip-cert-verify: $hy2_ins
   fast-open: true
-  up: "${HY_UP_MBPS} Mbps"
-  down: "${HY_DOWN_MBPS} Mbps"
+${hy2_up_line}${hy2_down_line}
 
 - name: tuic5-$hostname                            
   server: $cl_tu5_ip                      
@@ -2117,6 +2199,7 @@ proxies:
 EOF
 }
 
+opt_hy_bw
 tls=$(sed 's://.*::g' /etc/s-box/sb.json | jq -r '.inbounds[1].tls.enabled')
 if ps -ef 2>/dev/null | grep -q '[c]loudflared.*run' && ps -ef 2>/dev/null | grep "[l]ocalhost:$(sed 's://.*::g' /etc/s-box/sb.json | jq -r '.inbounds[1].listen_port')" >/dev/null 2>&1 && [ "$tls" = "false" ]; then
 cat > /etc/s-box/sbox.json <<EOF
