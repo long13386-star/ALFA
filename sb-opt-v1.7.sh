@@ -1101,7 +1101,7 @@ opt_acme_verify(){
   local _crt="$(opt_cert_dir)/cert.crt"
   [[ -f "$_crt" ]] || return 0
   local _txt; _txt=$(openssl x509 -in "$_crt" -noout -text 2>/dev/null)
-  if echo "$_txt" | grep -q "NIST P-384" && echo "$_txt" | grep -qi "issuer.*let.s encrypt"; then
+  if echo "$_txt" | grep -qE "NIST CURVE: P-384|ASN1 OID: secp384r1" && echo "$_txt" | grep -qi "issuer.*let.s encrypt"; then
     green "證書驗證通過：EC-384 + Let's Encrypt"
   else
     yellow "證書不是 EC-384/Let's Encrypt（可能是 ZeroSSL 或 RSA/P-256），建議用菜單 12 以 ec-384 + letsencrypt 重簽"
