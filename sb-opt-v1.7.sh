@@ -450,7 +450,9 @@ opt_reality_self_nginx(){
   # cert, serving a plain real static page (no login form, ever).
   # Independent server block; coexists with the 10443 subscription site.
   # nginx -t failure restores/removes the conf and returns 1.
-  local _domain="$1" _label="${1%%.*}" _c="$(opt_cert_dir)"
+  local _domain="$1" _label="${1%%.*}" _c="$(opt_cert_dir)" _lp=8443
+  case " ${port_vl_re:-} ${port_vm_ws:-} ${port_an:-} " in *" 8443 "*) _lp=18443;; esac
+  OPT_REALITY_LOCAL_PORT=$_lp
   local _confdir="${SB_OPT_NGINX_CONF_DIR:-/etc/nginx/conf.d}"
   local _www="${SB_OPT_WWW_DIR:-/var/www/sb-opt-reality}"
   local _conf="$_confdir/${_label}-reality.conf"
@@ -477,7 +479,7 @@ EOF_PAGE
   [[ -f "$_conf" ]] && cp -a "$_conf" "$_conf.bak-sbopt" 2>/dev/null
   cat > "$_conf" <<EOF_NGINX
 server {
-    listen 127.0.0.1:8443 ssl;
+    listen 127.0.0.1:$_lp ssl;
     server_name $_domain;
     ssl_certificate $_c/cert.crt;
     ssl_certificate_key $_c/private.key;
@@ -501,7 +503,7 @@ EOF_NGINX
   else
     nginx -s reload 2>/dev/null || nginx || { yellow "nginx 启动失败，Reality 偷自己未开启"; return 1; }
   fi
-  green "Reality 偷自己本地站已启动：127.0.0.1:8443 ($_domain)"
+  green "Reality 偷自己本地站已启动：127.0.0.1:$_lp ($_domain)"
 }
 opt_optional_prompts(){
   # Install-time manual choice, both default off (Enter = off).
@@ -590,8 +592,8 @@ opt_optional_apply(){
     elif opt_reality_self_nginx "$_domain"; then
       ym_vl_re="$_domain"
       opt_reality_hs_server="127.0.0.1"
-      opt_reality_hs_port=8443
-      blue "Reality 偷自己已开启：SNI=$_domain，握手指向 127.0.0.1:8443，订阅 sni 同步为 $_domain"
+      opt_reality_hs_port=${OPT_REALITY_LOCAL_PORT:-8443}
+      blue "Reality 偷自己已开启：SNI=$_domain，握手指向 127.0.0.1:$opt_reality_hs_port，订阅 sni 同步为 $_domain"
     else
       yellow "Reality 偷自己开启失败，保持 apple.com"
       OPT_REALITY_SELF=off
