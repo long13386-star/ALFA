@@ -1768,7 +1768,7 @@ green "使用哪个内核版本？"
 yellow "1：使用$(opt_core_default_label) (回车默认)"
 yellow "2：使用之前1.10.7正式版内核 (支持geosite分流、IP优选级切换，无Anytls协议)"
 readp "请选择：" menu
-if [ -z "$menu"] || [ "$menu" = "1"]; then
+if [ -z "$menu" ] || [ "$menu" = "1" ]; then
 sbcore=$(opt_core_resolve_default)
 else
 sbcore='1.10.7'
