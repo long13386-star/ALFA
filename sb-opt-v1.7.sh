@@ -3990,6 +3990,7 @@ v6
 openyn
 inssb
 inscertificate
+opt_optional_prompts
 insport
 sleep 2
 echo
@@ -4005,7 +4006,6 @@ red "~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 green "五、自动生成warp-wireguard出站账户" && sleep 2
 warpwg
 opt_hy_bw_prompt
-opt_optional_prompts
 if ! inssbjsonser; then
 red "新配置 check 未通過，安裝中止（服務未啟動，舊配置已按備份恢復或移除）" && exit 1
 fi
