@@ -976,7 +976,7 @@ assert "    location / {" in text
 open(conf, "w").write(text.replace("    location / {", loc + "    location / {", 1))
 PYEOF
   if nginx -t >/dev/null 2>&1; then
-    systemctl reload nginx 2>/dev/null || nginx -s reload 2>/dev/null || true
+    systemctl restart nginx 2>/dev/null || nginx -s reload 2>/dev/null || true
     green "FlClash 訂閱已掛到 HTTPS vhost（同 token 路徑，文件名 6in1-flclash.yaml）"
   else
     yellow "nginx 配置檢查失敗，已恢復備份，FlClash 訂閱未掛載"
