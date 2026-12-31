@@ -1089,6 +1089,26 @@ EOF_JD
   systemctl restart systemd-journald >/dev/null 2>&1 || true
   green "安全自動更新已開啟（本地 04:00 自動重啟），journald 上限 200M"
 }
+opt_show_subscriptions(){
+  # Sam 2027-01-01: after install, directly show subscription +
+  # aggregate links at the very end, no menu hunt needed.
+  local _token _domain _port="${SB_OPT_HTTPS_PORT:-10443}"
+  _token=$(cat /etc/s-box/subtoken.log 2>/dev/null)
+  _domain=$(openssl x509 -in /root/ygkkkca/cert.crt -noout -subject 2>/dev/null | sed -n 's/.*CN *= *//p' | cut -d, -f1 | tr -d ' ' | head -n1)
+  red "~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~"
+  green "安裝完成，訂閱地址如下（帶 token，勿外發）："
+  if [[ -n "$_token" && -n "$_domain" ]]; then
+    echo -e "Mihomo 主訂閱：${yellow}https://$_domain:$_port/$_token/clmi.yaml${plain}"
+    [[ -f /etc/s-box/6in1-flclash.yaml ]] && echo -e "FlClash 專用訂閱：${yellow}https://$_domain:$_port/$_token/6in1-flclash.yaml${plain}"
+  else
+    yellow "HTTPS 訂閱未就緒（缺 token 或域名證書），先用菜單 3→8 設置本地訂閱，再選 9 查看"
+  fi
+  if [[ -s /etc/s-box/jhsub.txt ]]; then
+    echo -e "聚合節點分享鏈接："
+    cat /etc/s-box/jhsub.txt
+  fi
+  red "~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~"
+}
 opt_acme_verify(){
   # The cert itself is issued by the acme-yg script (already
   # -k ec-384 --server letsencrypt upstream). v1.7 locks acme.sh's
@@ -4004,6 +4024,7 @@ lnsb && blue "Sing-box-yg脚本安装成功，脚本快捷方式：sb" && cronsb
 echo
 wgcfgo
 sbshare
+opt_show_subscriptions
 red "~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~"
 blue "可选择9，刷新并显示所有协议配置及分享链接"
 red "~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~"
