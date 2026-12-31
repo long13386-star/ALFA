@@ -752,6 +752,7 @@ opt_naive_apply_config(){
     OPT_NAIVE_PORT=""; OPT_NAIVE_DOMAIN="$_domain"
   fi
   _used=$(sed 's://.*::g' "$(opt_sbox_dir)/sb.json" 2>/dev/null | jq -r '[.inbounds[]?.listen_port] | join(" ")' 2>/dev/null)
+  _used="$_used ${port_vl_re:-} ${port_vm_ws:-} ${port_hy2:-} ${port_tu:-} ${port_an:-}"
   if [[ -n "$OPT_NAIVE_PORT" ]] && ! opt_naive_detect; then
     # Reuse the recorded port only when nothing else took it.
     if [[ " $_used " = *" $OPT_NAIVE_PORT "* ]]; then OPT_NAIVE_PORT=""; fi
