@@ -4660,6 +4660,7 @@ rm /tmp/crontab.tmp
 fi
 opt_https_sub_sync
 opt_https_sub_setup
+[[ -f /etc/s-box/6in1-flclash.yaml ]] && opt_naive_nginx
 sbshare > /dev/null 2>&1
 sleep 1 && green "本地IP订阅链接已更新完成" && sleep 3 && sb
 }
