@@ -1090,22 +1090,25 @@ EOF_JD
   green "安全自動更新已開啟（本地 04:00 自動重啟），journald 上限 200M"
 }
 opt_show_subscriptions(){
-  # Sam 2027-01-01: after install, directly show subscription +
-  # aggregate links at the very end, no menu hunt needed.
-  local _token _domain _port="${SB_OPT_HTTPS_PORT:-10443}"
+  # Sam 2027-01-01: install ends showing exactly three addresses:
+  # Clash/Mihomo HTTPS, Sing-box local-IP, aggregate local-IP.
+  local _token _domain _port="${SB_OPT_HTTPS_PORT:-10443}" _subport _ip
   _token=$(cat /etc/s-box/subtoken.log 2>/dev/null)
+  _subport=$(cat /etc/s-box/subport.log 2>/dev/null)
+  _ip=$(cat /etc/s-box/server_ip.log 2>/dev/null)
   _domain=$(openssl x509 -in /root/ygkkkca/cert.crt -noout -subject 2>/dev/null | sed -n 's/.*CN *= *//p' | cut -d, -f1 | tr -d ' ' | head -n1)
   red "~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~"
   green "安裝完成，訂閱地址如下（帶 token，勿外發）："
   if [[ -n "$_token" && -n "$_domain" ]]; then
-    echo -e "Mihomo 主訂閱：${yellow}https://$_domain:$_port/$_token/clmi.yaml${plain}"
-    [[ -f /etc/s-box/6in1-flclash.yaml ]] && echo -e "FlClash 專用訂閱：${yellow}https://$_domain:$_port/$_token/6in1-flclash.yaml${plain}"
+    echo "Clash/Mihomo HTTPS订阅地址：https://$_domain:$_port/$_token/clmi.yaml"
   else
-    yellow "HTTPS 訂閱未就緒（缺 token 或域名證書），先用菜單 3→8 設置本地訂閱，再選 9 查看"
+    yellow "Clash/Mihomo HTTPS订阅地址：未就緒（缺 token 或域名證書，先用菜單 3→8 設置本地訂閱）"
   fi
-  if [[ -s /etc/s-box/jhsub.txt ]]; then
-    echo -e "聚合節點分享鏈接："
-    cat /etc/s-box/jhsub.txt
+  if [[ -n "$_token" && -n "$_subport" && -n "$_ip" ]]; then
+    echo "Sing-box本地IP订阅地址：http://$_ip:$_subport/$_token/sbox.json"
+    echo "聚合协议本地IP订阅地址：http://$_ip:$_subport/$_token/jhsub.txt"
+  else
+    yellow "本地IP訂閱未就緒（菜單 3→8 設置後顯示 Sing-box / 聚合協議地址）"
   fi
   red "~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~"
 }
@@ -4585,12 +4588,19 @@ green "订阅链接路径密码：$(cat /etc/s-box/subtoken.log 2>/dev/null)"
 }
 subportipsub(){
 echo
-readp "输入未被占用且可用的订阅链接端口（回车表示随机端口）：" menu
+while true; do
+readp "输入未被占用且可用的订阅链接端口（回车表示随机端口，10443为HTTPS订阅专用不可用）：" menu
 if [ -z "$menu" ]; then
 subport=$(shuf -i 10000-65535 -n 1)
 else
 subport="$menu"
 fi
+if [ "$subport" = "${SB_OPT_HTTPS_PORT:-10443}" ]; then
+yellow "10443 是 HTTPS 訂閱專用端口，本地IP訂閱不能用，請換一個"
+continue
+fi
+break
+done
 echo $subport > /etc/s-box/subport.log
 green "订阅链接端口：$(cat /etc/s-box/subport.log 2>/dev/null)"
 }
