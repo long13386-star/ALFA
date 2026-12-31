@@ -1101,6 +1101,7 @@ opt_show_subscriptions(){
   green "安裝完成，訂閱地址如下（帶 token，勿外發）："
   if [[ -n "$_token" && -n "$_domain" ]]; then
     echo "Clash/Mihomo HTTPS订阅地址：https://$_domain:$_port/$_token/clmi.yaml"
+    [[ -f /etc/s-box/6in1-flclash.yaml ]] && echo "FlClash订阅地址（含NaiveProxy）：https://$_domain:$_port/$_token/6in1-flclash.yaml"
   else
     yellow "Clash/Mihomo HTTPS订阅地址：未就緒（缺 token 或域名證書，先用菜單 3→8 設置本地訂閱）"
   fi
